@@ -8,7 +8,7 @@ from tqdm import tqdm
 # REMEMBER TO EDIT intersection.py !!!!!
 SCENARIO = "NORTH(AWS8)"
 NUM_SIMULATIONS = 10000
-MAX_WORKERS = 5
+MAX_WORKERS = 16
 SAVE_PATH = "failure_trajectories_" + SCENARIO + ".pt"
 
 def simulate(disturbances, perturbation_scale=0.15):

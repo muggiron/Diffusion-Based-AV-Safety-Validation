@@ -70,6 +70,10 @@ class IntersectionEnv(AbstractEnv):
                 "reward_speed_range": [7.0, 9.0],
                 "normalize_reward": False,
                 "offroad_terminal": False,
+                # --- data-based-starts: start setup as settings (defaults = SISL/Wang setup) ---
+                "intruder_arm": 2,  # arm the intruder comes from: 0 south, 1 west, 2 north, 3 east
+                "ego_start_distance": None,  # (min, max) m from centre, uniform; None = original 36-61 m
+                "intruder_start_distance": None,  # (min, max) m from centre, uniform; None = original 26-41 m
             }
         )
         return config
@@ -323,7 +327,11 @@ class IntersectionEnv(AbstractEnv):
 
             # FOR RANDOMIZATION!!!
             ego_initial_position = ego_lane.position(60 + 5 * 0, 0)
-            ego_initial_position[1] += random.uniform(*self.EGO_INIT_POS_PERTURBATION)
+            if self.config["ego_start_distance"] is None:
+                ego_initial_position[1] += random.uniform(*self.EGO_INIT_POS_PERTURBATION)
+            else:  # data-based-starts: uniform distance to the centre (lane starts 111 m out)
+                ego_initial_position = ego_lane.position(
+                    111.0 - random.uniform(*self.config["ego_start_distance"]), 0)
 
             while np.linalg.norm(intruder_position - ego_initial_position) < 20:
                 # Don't want the two vehicles to start off too close
@@ -380,12 +388,19 @@ class IntersectionEnv(AbstractEnv):
         # r = 0 for south, 1 for west, 2 for north, and 3 for east
 
         # route = self.np_random.choice(range(4), size=2, replace=False)
-        route = [2, self.np_random.choice([1, 0, 3])]
+        # data-based-starts: arm from the config instead of hard-coding it here.
+        # For arm 2 the exit list is [1, 0, 3], exactly as in the original line
+        # route = [2, self.np_random.choice([1, 0, 3])]
+        arm = self.config["intruder_arm"]
+        route = [arm, self.np_random.choice([(arm + k) % 4 for k in (3, 2, 1)])]
         # ----------------------------------------------------------------
 
         route[1] = (route[0] + 2) % 4 if go_straight else route[1]
         vehicle_type = utils.class_from_path(self.config["other_vehicles_type"])
-        longitudinal += 5 + random.uniform(-1.0, 0.5) * position_deviation
+        if self.config["intruder_start_distance"] is None:
+            longitudinal += 5 + random.uniform(-1.0, 0.5) * position_deviation
+        else:  # data-based-starts: uniform distance to the centre (lane starts 111 m out)
+            longitudinal = 111.0 - random.uniform(*self.config["intruder_start_distance"])
         speed = 8 + random.uniform(-1.0, 1.0) * speed_deviation
         vehicle = vehicle_type.make_on_lane(
             self.road,

@@ -263,6 +263,10 @@ def parse_args():
                    help="ego start distance to centre in m (default: original 36 61)")
     p.add_argument("--intruder-dist", nargs=2, type=float, metavar=("MIN", "MAX"), default=None,
                    help="intruder start distance to centre in m (default: original 26 41)")
+    p.add_argument("--ego-speed", nargs=2, type=float, metavar=("MIN", "MAX"), default=None,
+                   help="ego start speed in m/s (default: original 7 10)")
+    p.add_argument("--intruder-speed", nargs=2, type=float, metavar=("MIN", "MAX"), default=None,
+                   help="intruder start speed in m/s (default: original 7 9)")
     p.add_argument("--runs", type=int, required=True, help="number of runs in this job")
     p.add_argument("--seed", type=int, default=int(os.environ.get("SLURM_ARRAY_TASK_ID", 0)),
                    help="job seed (default: SLURM array task ID)")
@@ -279,10 +283,17 @@ def main():
     intr = args.intruder_dist or (26, 41)
     env_settings = {"intruder_arm": ARMS[args.scenario],
                     "ego_start_distance": args.ego_dist,
-                    "intruder_start_distance": args.intruder_dist}
+                    "intruder_start_distance": args.intruder_dist,
+                    "ego_start_speed": args.ego_speed,
+                    "intruder_start_speed": args.intruder_speed}
 
-    # one folder per setup, e.g. north_ego36-61_intr26-41
-    out_dir = args.out / f"{args.scenario}_ego{ego[0]:g}-{ego[1]:g}_intr{intr[0]:g}-{intr[1]:g}"
+    # one folder per setup, e.g. north_ego36-61_intr26-41; speed parts only when set
+    name = f"{args.scenario}_ego{ego[0]:g}-{ego[1]:g}_intr{intr[0]:g}-{intr[1]:g}"
+    if args.ego_speed:
+        name += f"_vego{args.ego_speed[0]:g}-{args.ego_speed[1]:g}"
+    if args.intruder_speed:
+        name += f"_vintr{args.intruder_speed[0]:g}-{args.intruder_speed[1]:g}"
+    out_dir = args.out / name
     out_dir.mkdir(parents=True, exist_ok=True)
 
     meta = {"args": {k: str(v) for k, v in vars(args).items()}, "env_settings": env_settings,

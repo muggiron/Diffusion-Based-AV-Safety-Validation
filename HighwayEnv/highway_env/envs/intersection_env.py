@@ -74,6 +74,8 @@ class IntersectionEnv(AbstractEnv):
                 "intruder_arm": 2,  # arm the intruder comes from: 0 south, 1 west, 2 north, 3 east
                 "ego_start_distance": None,  # (min, max) m from centre, uniform; None = original 36-61 m
                 "intruder_start_distance": None,  # (min, max) m from centre, uniform; None = original 26-41 m
+                "ego_start_speed": None,  # (min, max) m/s, uniform; None = original 7-10 m/s
+                "intruder_start_speed": None,  # (min, max) m/s, uniform; None = original 7-9 m/s
             }
         )
         return config
@@ -338,11 +340,15 @@ class IntersectionEnv(AbstractEnv):
                 ego_initial_position[1] += (ego_initial_position[1] - 
                                             intruder_position[1]) * 0.1 
 
+            if self.config["ego_start_speed"] is None:
+                ego_speed = ego_lane.speed_limit * random.uniform(*self.EGO_SPEED_MULTIPLIER_RANGE)
+            else:  # data-based-starts: uniform start speed in m/s (same single random draw)
+                ego_speed = random.uniform(*self.config["ego_start_speed"])
             ego_vehicle = ControlledVehicle2(
                 self.road,
                 ego_initial_position,
                 # FOR RANDOMIZATION!!!
-                speed=ego_lane.speed_limit * random.uniform(*self.EGO_SPEED_MULTIPLIER_RANGE),   
+                speed=ego_speed,
                 heading=ego_lane.heading_at(60),
             )
             try:
@@ -401,7 +407,10 @@ class IntersectionEnv(AbstractEnv):
             longitudinal += 5 + random.uniform(-1.0, 0.5) * position_deviation
         else:  # data-based-starts: uniform distance to the centre (lane starts 111 m out)
             longitudinal = 111.0 - random.uniform(*self.config["intruder_start_distance"])
-        speed = 8 + random.uniform(-1.0, 1.0) * speed_deviation
+        if self.config["intruder_start_speed"] is None:
+            speed = 8 + random.uniform(-1.0, 1.0) * speed_deviation
+        else:  # data-based-starts: uniform start speed in m/s (same single random draw)
+            speed = random.uniform(*self.config["intruder_start_speed"])
         vehicle = vehicle_type.make_on_lane(
             self.road,
             ("o" + str(route[0]), "ir" + str(route[0]), 0),

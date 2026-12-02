@@ -8,10 +8,6 @@
 #   sbatch --array=1-9%2 hpc/mc_job.sh --scenario north --runs 250000
 # Everything after the script name goes to mc_run.py (e.g. --ego-dist 26 41).
 #
-# Optional third task: submit with --export=ALL,EXTRA_TASK=1. Each task then checks at its start
-# whether a node has at least 32 idle CPUs. If yes, the array may run 3 tasks at once (the extra
-# task takes 16, at least 16 stay free for GPU jobs); if not, back to 2. Running tasks are never stopped.
-#
 #SBATCH --job-name=mc
 #SBATCH --cpus-per-task=16          # 16 SLURM CPUs = 8 physical cores
 #SBATCH --mem=16G
@@ -28,15 +24,6 @@ conda activate simulation-mc
 cd "$HOME/sisl_code"
 
 echo "task $SLURM_ARRAY_TASK_ID on $(hostname), code $(git log -1 --oneline)"
-
-if [[ "${EXTRA_TASK:-0}" == 1 && -n "${SLURM_ARRAY_JOB_ID:-}" ]]; then
-    # most idle CPUs on any single node (sinfo %C = allocated/idle/other/total)
-    max_idle=$(sinfo -h -N -o "%C" | awk -F/ '{print $2}' | sort -n | tail -1 || echo 0)
-    if (( ${max_idle:-0} >= 32 )); then limit=3; else limit=2; fi
-    scontrol update JobId="$SLURM_ARRAY_JOB_ID" ArrayTaskThrottle="$limit" \
-        && echo "max idle CPUs on a node: $max_idle -> at most $limit tasks at once" \
-        || echo "could not change the task limit (keeps the old one)"
-fi
 python mc_run.py \
     --seed "$SLURM_ARRAY_TASK_ID" \
     --workers "$SLURM_CPUS_PER_TASK" \

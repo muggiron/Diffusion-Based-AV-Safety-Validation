@@ -5,12 +5,15 @@ from monte_carlo.py / monte_carlo_100.py. New around it:
 - scenario and start-distance windows are command-line arguments (no file edits)
 - every run has its own seed, so any single run can be repeated exactly
 - one row per run (start state, exit arms, minimum distance), saved in chunks
+- start speeds as arguments (--ego-speed, --intruder-speed)
+- data-based start states from a file (--starts, drawn beforehand from the density model)
 
 Example (Mac, small test):
     python mc_run.py --scenario north --runs 200 --workers 4 --out ../data/simulation_test
 Example (HPC): see hpc/mc_job.sh
 """
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -154,14 +157,22 @@ def make_env():
     return env
 
 
-def simulate_run(run_seed):
-    """One Monte Carlo run. Same seed -> exactly the same run."""
+def simulate_run(run_seed, start=None):
+    """One Monte Carlo run. Same seed -> exactly the same run.
+    start: None = uniform start from the windows; or (ego_dist, ego_speed, intr_dist, intr_speed) from a starts file."""
     # NEW: all three random sources get the run's seed
     random.seed(run_seed)                                   # start positions and speeds
     noise_rng = np.random.default_rng(run_seed)             # sensor noise (was torch.randn)
     disturbances = noise_rng.standard_normal((4, N_STEPS)) / PERTURBATION_SCALE
 
     env = make_env()
+    if start is not None:
+        # data-based start: a window of width 0 (min = max) gives exactly this value; the env still draws one random
+        # number per value, so exits and IDM parameters come from the same random stream as in the uniform runs
+        ego_d, ego_v, intr_d, intr_v = (float(v) for v in start)
+        env.unwrapped.config.update({"ego_start_distance": (ego_d, ego_d), "ego_start_speed": (ego_v, ego_v),
+                                     "intruder_start_distance": (intr_d, intr_d),
+                                     "intruder_start_speed": (intr_v, intr_v)})
 
     # --- from here: the SISL simulation, unchanged except reset(seed=...) ---
     md_crit = 0.1
@@ -267,6 +278,9 @@ def parse_args():
                    help="ego start speed in m/s (default: original 7 10)")
     p.add_argument("--intruder-speed", nargs=2, type=float, metavar=("MIN", "MAX"), default=None,
                    help="intruder start speed in m/s (default: original 7 9)")
+    p.add_argument("--starts", type=Path, default=None,
+                   help="data-based start states: .npz with 'starts' (rows: ego_dist, ego_speed, intr_dist, "
+                        "intr_speed) and 'meta'; run i of task s uses row s * runs + i; windows/speeds are ignored")
     p.add_argument("--runs", type=int, required=True, help="number of runs in this job")
     p.add_argument("--seed", type=int, default=int(os.environ.get("SLURM_ARRAY_TASK_ID", 0)),
                    help="job seed (default: SLURM array task ID)")
@@ -287,16 +301,36 @@ def main():
                     "ego_start_speed": args.ego_speed,
                     "intruder_start_speed": args.intruder_speed}
 
-    # one folder per setup, e.g. north_ego36-61_intr26-41; speed parts only when set
-    name = f"{args.scenario}_ego{ego[0]:g}-{ego[1]:g}_intr{intr[0]:g}-{intr[1]:g}"
-    if args.ego_speed:
-        name += f"_vego{args.ego_speed[0]:g}-{args.ego_speed[1]:g}"
-    if args.intruder_speed:
-        name += f"_vintr{args.intruder_speed[0]:g}-{args.intruder_speed[1]:g}"
+    starts, starts_info = None, None
+    if args.starts:
+        # data-based starts: one row per run, drawn beforehand from the density model (notebook 06)
+        with np.load(args.starts) as f:
+            starts = f["starts"]
+            starts_meta = json.loads(str(f["meta"]))
+        expected = ["ego_dist", "ego_speed", "intr_dist", "intr_speed"]
+        if starts_meta.get("columns") != expected:
+            raise SystemExit(f"starts file columns must be {expected}, got {starts_meta.get('columns')}")
+        need = (args.seed + 1) * args.runs
+        if len(starts) < need:
+            raise SystemExit(f"starts file has {len(starts)} rows, task {args.seed} needs {need}")
+        sha = hashlib.sha256(args.starts.read_bytes()).hexdigest()
+        starts_info = {"file": args.starts.name, "sha256": sha, "rows": len(starts), "meta": starts_meta}
+
+    # one folder per setup, e.g. north_ego36-61_intr26-41; speed parts only when set;
+    # data-based runs: <scenario>_data_<starts file name>, e.g. north_data_reptwo_starts_north
+    if starts is not None:
+        name = f"{args.scenario}_data_{args.starts.stem}"
+    else:
+        name = f"{args.scenario}_ego{ego[0]:g}-{ego[1]:g}_intr{intr[0]:g}-{intr[1]:g}"
+        if args.ego_speed:
+            name += f"_vego{args.ego_speed[0]:g}-{args.ego_speed[1]:g}"
+        if args.intruder_speed:
+            name += f"_vintr{args.intruder_speed[0]:g}-{args.intruder_speed[1]:g}"
     out_dir = args.out / name
     out_dir.mkdir(parents=True, exist_ok=True)
 
     meta = {"args": {k: str(v) for k, v in vars(args).items()}, "env_settings": env_settings,
+            "starts": starts_info,
             "git": git_info(), "host": platform.node(), "python": platform.python_version(),
             "started": datetime.now().isoformat(timespec="seconds")}
     (out_dir / f"seed{args.seed:03d}_meta_{datetime.now():%Y%m%d-%H%M%S}.json").write_text(
@@ -316,9 +350,15 @@ def main():
 
             # run seed = job seed * 1e9 + run number: unique and easy to read back
             seeds = [args.seed * 10**9 + i for i in range(first, last + 1)]
-            results = list(executor.map(simulate_run, seeds, chunksize=20))
+            if starts is None:
+                results = list(executor.map(simulate_run, seeds, chunksize=20))
+            else:
+                row_ids = [args.seed * args.runs + i for i in range(first, last + 1)]   # row in the starts file
+                results = list(executor.map(simulate_run, seeds, [tuple(starts[r]) for r in row_ids], chunksize=20))
 
             rows = pd.DataFrame([r for r, _ in results])
+            if starts is not None:
+                rows.insert(1, "start_row", row_ids)        # which row of the starts file this run used
             fail_obs = [(r["run_seed"], o) for r, o in results if o is not None]
             if fail_obs:
                 np.savez(out_dir / f"{name}_failures.npz",
